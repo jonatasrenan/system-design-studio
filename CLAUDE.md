@@ -13,12 +13,16 @@ The user talks in natural language — they **don't** know about or need to call
 | "review this design" / "what's fragile?" / "evaluate this" | the `review` skill flow — it's the design that gets evaluated, not the person |
 | "be the mesa" / "I want to rehearse the defense" | the `mesa` skill flow — a live skeptical reviewer, no files touched, no score |
 | "change premise X to Z" / any requirement change | the **propagation protocol** below |
+| "let's design from the existing code in X" / "take this prototype into a design" | the `prototype` skill flow — the design written as the code stands, then questioned |
+| "compare these designs" / "which one should we pick?" | the `compare` skill flow — alternatives side by side, in chat, no file, no score |
+| "take this design to the repository at X" / "generate the kickoff prompt" | the `handoff` skill flow — copies the session there and writes the builder's instructions |
+| "be our design pair" / "the developer asked…" / "check what we built against the design" | the `pair` skill flow — decides what is rule, defect or polish while someone else builds; never writes code |
 
 "How did I do?" has no mapping to a skill: whoever asks that is at the end of a `mesa` rehearsal, and the answer is the closing `mesa` already gives — in chat, never written to a file. A design doesn't get a 1-4 score here; it gets a verdict per guardrails item, which is a sharper and more actionable thing.
 
 ## Propagation protocol (premise change)
 
-A session's pipeline is a DAG (also the tab order): `00-problem → 10-requirements → 20-estimates → 25-domain → 30-design → 35-data-model → 40-tradeoffs → 50-operations → diagram/scorecard → 90-faq → 45-review → 70-poc`. `25-domain` and `35-data-model` are optional (proposed by default only when the dominant risk is data-shaped — see the design skill) but sit at fixed, causal DAG positions: an aggregate boundary is a transaction boundary, and the transaction boundary decides the row grain. Whenever any premise changes:
+A session's pipeline is a DAG (also the tab order): `00-problem → 10-requirements → 20-estimates → 25-domain → 30-design → 35-data-model → 40-tradeoffs → 50-operations → diagram → 90-faq → 45-review → scorecard → 70-poc`. The overview (`scorecard`) sits after the review because the review writes its counts there: recording a review never marks a later stage stale. `25-domain` and `35-data-model` are optional (proposed by default only when the dominant risk is data-shaped — see the design skill) but sit at fixed, causal DAG positions: an aggregate boundary is a transaction boundary, and the transaction boundary decides the row grain. Whenever any premise changes:
 
 **The order is what makes this protocol useful — do not reorder it.** Running the checker before editing anything tells you nothing (nothing changed yet, so it reports "consistent"); editing every downstream file from memory and only then rewriting the baseline is exactly how a stale number survives — the checker never gets a chance to point at what you skipped.
 
@@ -74,9 +78,14 @@ sessions/<yyyy-mm-dd>-<slug>/
 | Structural eval | `node tools/eval.mjs <slug> [--golden <dir>]` |
 | Write to `learnings.md`/`patterns.md` (append/promote/note, validated, under lock — safe with parallel sessions) | `node tools/learnings.mjs append [--target learnings\|patterns] --session <slug>` ← stdin with `## title` items (an item missing a required field is refused, with the format in the message); `promote "<title>" --session <slug>`; `note "<title>" "<text>" [--target …]` |
 | Timeline of a conversation (tool calls × generation) | `node tools/timing.mjs --latest \| <transcript.jsonl>` |
+| Inventory of existing code (routes, storage, outbound calls, tests — read-only, heuristics across stacks) | `node tools/inventory.mjs <code dir> [--max <chars per section>]` |
+| Side-by-side facts of sessions (read-only, no judgment) | `node tools/compare.mjs <slug> <slug> [...]` |
+| Copy a session into the repository that will build it (never writes outside the folder, never commits; refuses to overwrite a differing copy without `--force`) | `node tools/handoff.mjs <slug> <target repo dir> [--dir <folder>] [--force]` (default folder `docs/design`) |
+| Design pair record in the target repository: pending questions / append a numbered, validated decision | `node tools/pair.mjs pending <target repo dir>` · `node tools/pair.mjs decide <target repo dir>` ← stdin with `## title (answers Q<n>)` + Case/Decision/Reason/Type/Supersedes |
+| Snapshot of a design as one HTML file (no bucket, sends nothing; a photo — regenerate after changes) | `node tools/share.mjs <slug> --file` → `exports/<slug>.html` |
 | Share a design (public link) | `node tools/share.mjs <slug>` — only when the user asks; afterward the viewer re-publishes on its own on every change (`--off` pauses it, `--delete` takes it down). Requires `SD_SHARE_BUCKET` and `SD_SHARE_BASE` in the environment; without them, tell the user instead of trying to publish |
 
-**The shared page IS the panel**: `share.mjs` embeds the same `app.js`/`style.css` as the viewer in static mode (data in `window.__DATA__`, auto-refresh by ETag). Every improvement to the panel goes automatically into the shared version — never create a divergence between the two without checking with the user. Main use case: a reviewer (or a `mesa` rehearsal) follows the link live.
+**The shared page IS the panel**: `share.mjs` embeds the same `app.js`/`style.css` as the viewer in static mode (data in `window.__DATA__`, auto-refresh by ETag). Every improvement to the panel goes automatically into the shared version — never create a divergence between the two without checking with the user. Two deliberate differences: the shared page has no "Ready prompts" drawer (its reader isn't the one driving the conversation) and always opens on the Problem instead of the last tab visited. Main use case: a reviewer (or a `mesa` rehearsal) follows the link live.
 
 ### scorecard.json
 
@@ -113,9 +122,9 @@ The root `guardrails.md` is the quality gate: 34 items across three blocks — t
 
 ## Learnings and patterns across sessions
 
-The root `learnings.md` is the study's memory of **recurring mistakes** — each item has a fixed, validated format (`node tools/learnings.mjs` refuses anything else, citing the format): a `## title` heading followed by four list items — `- **Status**: open|mastered`, `- **Origin**: sessions/<slug> (date)`, `- **Learning**: …` (1-3 sentences), `- **How to apply**: …` (a practical trigger for next time); the `- ` bullet on each field is part of the format. `patterns.md` is its sibling for **decisions already resolved**: recurring patterns (301 vs 302, SQL vs KV…) with `**Choice**`, `**When it changes**`, a ready `**30s defense**`, and `**Seen in**`. Every entry in `40-tradeoffs.md` also ends with a **"30s defense"** line.
+The root `learnings.md` is the study's memory of **recurring mistakes** — each item has a fixed, validated format (`node tools/learnings.mjs` refuses anything else, citing the format): a `## title` heading followed by three list items — `- **Origin**: sessions/<slug> (date)`, `- **Learning**: …` (1-3 sentences), `- **How to apply**: …` (a practical trigger for next time); the `- ` bullet on each field is part of the format. `patterns.md` is its sibling for **decisions already resolved**: recurring patterns (301 vs 302, SQL vs KV…) with `**Choice**`, `**When it changes**`, a ready `**30s defense**`, and `**Seen in**`. Every entry in `40-tradeoffs.md` also ends with a **"30s defense"** line.
 
-- **When starting or continuing any session**: `new-session.mjs`'s stdout (or a manual read of `learnings.md`/`patterns.md` when continuing) delivers every open item, bracketed by two count lines so truncation is visible — actively use them, warning before the user repeats the mistake. An item missing its `**Status**` line is treated as open by default, never silently dropped.
+- **When starting or continuing any session**: `new-session.mjs`'s stdout (or a manual read of `learnings.md`/`patterns.md` when continuing) delivers every open item, bracketed by two count lines so truncation is visible — actively use them, warning before the user repeats the mistake. An item carries no `**Status**` line while it is open: absent means open, and `promote` is what writes `- **Status**: mastered`.
 - **The moment something is corrected or a pattern repeats**, write it via `tools/learnings.mjs append --session <slug>` (or `--target patterns`) in the same turn — never by editing the file as text (parallel sessions would corrupt a concurrent write; the tool writes under a lock). If an open item was demonstrated solidly, `promote "<title>" --session <slug>`.
 
 ## Environment variables

@@ -99,7 +99,7 @@ function readSession(slug) {
         }
       } catch {}
     }
-    return { slug, meta: readMeta(dir), files, diagram, scorecard, pipeline: stageStatus(dir), lastChanged };
+    return { slug, meta: readMeta(dir), files, diagram, scorecard, pipeline: stageStatus(dir), lastChanged, lastChangedAt: lastMtime };
   } catch {
     // session removed/renamed mid-read
     return null;

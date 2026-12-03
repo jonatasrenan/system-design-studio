@@ -48,12 +48,11 @@ if (!cmd || !['append', 'promote', 'note'].includes(cmd) || !FILES[target]) {
 // and documents) and the pre-migration Portuguese one, so an item written before
 // the migration keeps validating instead of being refused as malformed.
 const REQUIRED_FIELDS = {
-  learnings: [['Status'], ['Origin', 'Origem'], ['Learning', 'Aprendizado'], ['How to apply', 'Como aplicar']],
+  learnings: [['Origin', 'Origem'], ['Learning', 'Aprendizado'], ['How to apply', 'Como aplicar']],
   patterns: [['Choice', 'Escolha'], ['When it changes', 'Quando muda'], ['30s defense', 'Defesa em 30s'], ['Seen in', 'Visto em']],
 };
 const FORMAT_HELP = {
   learnings: `## <short theme>
-- **Status**: open | mastered
 - **Origin**: sessions/<slug> (date)
 - **Learning**: what became clear, in 1-3 sentences
 - **How to apply**: practical trigger for next time`,
@@ -187,7 +186,9 @@ await withLock(() => {
       // auto-fill Origin/Seen in from --session when the block didn't bring one —
       // BEFORE validating, since that's what lets a caller omit it when --session is given
       if (session && target === 'learnings' && !/\*\*(Origin|Origem)\*\*/.test(block))
-        block = block.replace(/(\*\*Status\*\*:.*)$/m, `$1\n- **Origin**: ${origin}`);
+        block = /\*\*Status\*\*:/.test(block)
+          ? block.replace(/(\*\*Status\*\*:.*)$/m, `$1\n- **Origin**: ${origin}`)
+          : block.replace(/^(##\s.*)$/m, `$1\n- **Origin**: ${origin}`);
       if (session && target === 'patterns' && !/\*\*(Seen in|Visto em)\*\*/.test(block))
         block += `\n- **Seen in**: ${origin}`;
       const missing = missingFields(block, target);
@@ -217,12 +218,12 @@ await withLock(() => {
   const idx = (re) => block.findIndex((l) => re.test(l));
   if (cmd === 'promote') {
     const si = idx(/^-\s*\*\*Status\*\*:/);
-    if (si < 0) {
-      console.error('item has no **Status** line');
-      process.exit(1);
+    // Status is optional (absent = open): promoting an item without it adds the line
+    if (si < 0) block.splice(1, 0, '- **Status**: mastered');
+    else {
+      if (/mastered|dominado/.test(block[si])) log(`already mastered: ${it.title}`);
+      block[si] = block[si].replace(/:\s*.*$/, ': mastered');
     }
-    if (/mastered|dominado/.test(block[si])) log(`already mastered: ${it.title}`);
-    block[si] = block[si].replace(/:\s*.*$/, ': mastered');
     const oi = idx(/^-\s*\*\*(Origin|Origem)\*\*:/);
     const note = `proven in ${origin}`;
     if (oi >= 0 && !block[oi].includes(note)) block[oi] = `${block[oi].trimEnd()} · ${note}`;

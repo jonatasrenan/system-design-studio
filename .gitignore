@@ -15,6 +15,9 @@ argumentario.md
 sessions/*
 !sessions/.gitkeep
 
+# snapshots built by tools/share.mjs --file (one HTML per session)
+exports/
+
 # personal configuration (bucket, distribution, AWS profile) — the repository
 # versions only .env.example
 .env
