@@ -3,6 +3,8 @@
 // Usage:
 //   node tools/share.mjs <slug|path>                # generates and publishes (creates a uuid the 1st time)
 //   node tools/share.mjs <slug> --dry-run            # only generates the html, shows the path
+//   node tools/share.mjs <slug> --file               # a snapshot in exports/<slug>.html: one file that opens straight from
+//                                                    # disk, to attach or publish anywhere — needs no bucket, sends nothing
 //   node tools/share.mjs <slug> --off                # turns off auto-republish
 //   node tools/share.mjs <slug> --quiet              # silent mode (used by the viewer)
 //
@@ -37,7 +39,8 @@ const requireEnv = () => {
 
 const args = process.argv.slice(2);
 const target = args.find((a) => !a.startsWith('--'));
-const dry = args.includes('--dry-run');
+const snapshot = args.includes('--file');
+const dry = args.includes('--dry-run') || snapshot;
 const quiet = args.includes('--quiet');
 const off = args.includes('--off');
 const del = args.includes('--delete');
@@ -53,7 +56,7 @@ const altLink = flagValue('--alt') ? { url: flagValue('--alt'), label: flagValue
 const log = (...a) => !quiet && console.log(...a);
 if (!target) {
   console.error(
-    'usage: node tools/share.mjs <slug|path> [--dry-run|--off|--delete|--quiet] [--back <url> --back-label <text>] [--alt <url> --alt-label <text>]'
+    'usage: node tools/share.mjs <slug|path> [--dry-run|--file|--off|--delete|--quiet] [--back <url> --back-label <text>] [--alt <url> --alt-label <text>]'
   );
   process.exit(1);
 }
@@ -175,6 +178,7 @@ const data = {
   scorecard,
   pipeline: stageStatus(dir),
   lastChanged,
+  lastChangedAt: lastMtime,
 };
 
 // --- self-contained html: the SAME app.js and style.css as the viewer, in static mode ---
@@ -203,7 +207,6 @@ ${siteBar}<header>
   <h1>${meta.title} - jonatasrenan</h1>
   <select id="session-select" title="Session"></select>
   <span id="session-badges"></span>
-  <button id="follow-btn" title="When on, the page follows the design's most recent stage"></button>
   <span id="live-dot" title="auto-updating">●</span>
 </header>
 <div id="pipeline"></div>
@@ -211,7 +214,7 @@ ${siteBar}<header>
 <script>${markedJs}</script>
 <script>${mermaidJs}</script>
 <script>
-window.__STATIC__ = true;
+window.__STATIC__ = true;${snapshot ? '\nwindow.__SNAPSHOT__ = true;' : ''}
 window.__BUILD_AT__ = "${buildAt}";
 window.__APP_HASH__ = "${appHash}";
 window.__DATA__ = ${dataJson};
@@ -229,6 +232,15 @@ const dataFile = path.join(outDir, 'data.json');
 fs.writeFileSync(dataFile, JSON.stringify(data, null, 2));
 log(`html generated: ${outFile} (${(html.length / 1024 / 1024).toFixed(1)} MB)`);
 
+if (snapshot) {
+  // a photo of the session: it does not update itself — generate it again after the design changes
+  const exportsDir = path.join(ROOT, 'exports');
+  fs.mkdirSync(exportsDir, { recursive: true });
+  const snapFile = path.join(exportsDir, `${path.basename(dir)}.html`);
+  fs.copyFileSync(outFile, snapFile);
+  log(`snapshot: ${snapFile} (nothing was sent)`);
+  process.exit(0);
+}
 if (dry) {
   log('(dry-run — nothing was sent)');
   process.exit(0);

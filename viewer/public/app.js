@@ -60,8 +60,9 @@ function edgeList(src) {
   for (const raw of src.split('\n')) {
     const m = raw.match(EDGE_RE);
     if (!m) continue;
-    const n = m[4].match(/^\s*(\d+)\s*[·.]\s*(.*)$/);
-    edges.push({ from: m[2], to: m[5], dashed: m[3] === '-.->', n: n ? Number(n[1]) : null, text: n ? n[2].trim() : m[4].trim() });
+    const label = m[4].trim().replace(/^"(.*)"$/, '$1'); // the label may come quoted
+    const n = label.match(/^\s*(\d+)\s*[·.]\s*(.*)$/);
+    edges.push({ from: m[2], to: m[5], dashed: m[3] === '-.->', n: n ? Number(n[1]) : null, text: n ? n[2].trim() : label });
   }
   return edges;
 }
@@ -288,7 +289,6 @@ const state = {
   current: null,
   session: null,
   activeTab: null,
-  follow: true, // painel acompanha a conversa (sessão + etapa); navegação manual pausa
 };
 let mermaidSeq = 0;
 
@@ -468,11 +468,24 @@ function renderOverview(sc) {
 }
 
 async function renderTab() {
+  renderPrompts();
   const content = $('#content');
   const s = state.session;
-  if (!s) {
-    content.innerHTML = `<div class="empty"><p>No session yet.</p>
-      <p>In Claude Code, run <code>/design &lt;problem&gt;</code> to get started.</p></div>`;
+  if (!s && !GLOBAL_TABS.some((t) => t.id === state.activeTab)) {
+    // no design yet: the screen teaches how to start
+    const cmd = (p) => `<span class="start-cmd"><code>${esc(p)}</code><button data-p="${esc(p)}">copy</button></span>`;
+    content.innerHTML = `<div class="md start"><h1>Getting started</h1>
+      <div class="hint"><p>There is no design in this folder yet. Each design is a session: you talk to Claude in the terminal and follow the design here. No code is written here.</p></div>
+      <ol>
+        <li>In the terminal, in this folder, open Claude Code:${cmd('claude')}</li>
+        <li>Say what you want to design:${cmd("let's work on a system design for <problem>")}</li>
+        <li>If code already exists, start from it:${cmd("let's design from the existing code in <folder>")}</li>
+        <li>Claude comes back with a short numbered list of requirements. Answer the ones that matter and say <code>default</code> for the rest.</li>
+        <li>Follow along here. The stages show up in the bar above as the design advances: problem, requirements, estimates, design, diagram, review and the POC.</li>
+        <li>With the design on screen, ask for the review and rehearse the defense:${cmd('review this design')}${cmd('be the mesa')}</li>
+      </ol>
+      <p>The <strong>Ready prompts</strong> tab, on the right edge, has what to say at each stage. On the right, <strong>Guardrails</strong> is the checklist every design is reviewed against, <strong>Learnings</strong> the mistakes to avoid and <strong>Patterns</strong> what is already decided.</p></div>`;
+    wireCopy(content);
     return;
   }
   const scrollPos = content.scrollTop;
@@ -499,13 +512,21 @@ async function renderTab() {
       };
       const legend = comps.length ? `<div class="comp-legend">${comps.map(compCard).join('')}</div>` : '';
       content.innerHTML = `<div class="diagram-zoom">
+          <span class="story-ctl">
+            <button data-story="start" title="Walks the diagram step by step, following the numbered edges (← and → keys)">▶ tell the story</button>
+            <button data-story="prev" title="Previous step (←)" hidden>◀</button>
+            <span class="story-pos" hidden></span>
+            <button data-story="next" title="Next step (→)" hidden>▶</button>
+            <button data-story="stop" title="Leave the story (Esc)" hidden>✕</button>
+          </span>
+          <button data-present title="Shows only the diagram, full screen (Esc to leave)">⛶ present</button>
           <button data-dir></button>
           <button data-labels></button>
           <button data-z="out" title="Zoom out">−</button>
           <button data-z="fit" title="Fit to width">fit</button>
           <button data-z="in" title="Zoom in">+</button>
           <span class="diagram-zoom-val">100%</span>
-        </div><div class="diagram-wrap"></div>${legend}`;
+        </div><div class="story-caption" hidden></div><div class="diagram-wrap"></div><div class="type-legend"></div>${legend}`;
       const wrap = content.querySelector('.diagram-wrap');
       const updateToggles = () => {
         const dir = diagramDirection();
@@ -542,6 +563,8 @@ async function renderTab() {
             if (anchor) ep.parentNode.insertBefore(ep, anchor);
           });
           attachNodeTooltips(wrap, comps);
+          colorNodesByType(svgEl, content.querySelector('.type-legend'));
+          setupStory(content, svgEl, s, markers);
         } catch (e) {
           wrap.innerHTML = `<pre>${s.diagram}</pre><p style="color:#ef4444">mermaid: ${e.message}</p>`;
         }
@@ -559,6 +582,7 @@ async function renderTab() {
         } catch {}
         draw();
       };
+      content.querySelector('[data-present]').onclick = togglePresent;
       await draw();
       // clique na ficha → rola até o nó no diagrama e o destaca (inverso do clique no nó)
       content.querySelectorAll('.comp').forEach((card) => {
@@ -591,7 +615,10 @@ async function renderTab() {
     await renderMermaidIn(content);
   } else {
     const file = s.files.find((f) => f.name === state.activeTab);
-    content.innerHTML = `<div class="md">${file ? marked.parse(file.content) : ''}</div>`;
+    content.innerHTML =
+      !file && OPTIONAL_STAGES[state.activeTab]
+        ? renderOptionalStage(state.activeTab, s.files)
+        : `<div class="md">${file ? marked.parse(file.content) : ''}</div>`;
     await renderMermaidIn(content);
   }
   content.scrollTop = scrollPos;
@@ -707,10 +734,34 @@ function attachNodeTooltips(container, comps) {
   });
 }
 
-// navegação manual: troca de aba e pausa o modo seguir
+// No follow button: the panel remembers the tab the person was on and only jumps to the
+// stage the conversation just changed when nobody has touched the screen for a while.
+const HOLD_MS = 20000;
+const LAST_TAB_KEY = 'sd-last-tab';
+let lastInteraction = 0;
+for (const ev of ['pointerdown', 'keydown', 'wheel'])
+  document.addEventListener(ev, () => (lastInteraction = Date.now()), { capture: true, passive: true });
+const seen = { top: null, stamp: {} };
+// the shared page always opens on the Problem: a reader starts from the beginning
+const saveLastTab = () => {
+  if (!state.current || STATIC) return;
+  try {
+    localStorage.setItem(LAST_TAB_KEY, JSON.stringify({ slug: state.current, tab: state.activeTab }));
+  } catch {}
+};
+const readLastTab = () => {
+  if (STATIC) return null;
+  try {
+    return JSON.parse(localStorage.getItem(LAST_TAB_KEY) || 'null');
+  } catch {
+    return null;
+  }
+};
+
+// manual navigation: switches tab
 function manualNav(tabId) {
-  state.follow = false;
   state.activeTab = tabId;
+  saveLastTab();
   renderHeader();
   renderNav();
   return renderTab();
@@ -729,7 +780,34 @@ const FILE_TO_TAB = (name) => {
 // 40-tradeoffs.md naming it and saying "dismissed" ("dispensad[a/o]" in a
 // Portuguese session) — same convention the [deferred] lint uses server-side.
 // Returns that line, or null.
-const DISMISS_KEYWORDS = { '25-domain.md': /dom[íi]nio|domain/i, '35-data-model.md': /modelo|model/i };
+// optional stages: the tab opens even with no file, explaining why the stage wasn't done
+const OPTIONAL_STAGES = {
+  '25-domain.md': {
+    title: 'Domain',
+    when: 'This stage is optional. It comes in when the dominant risk of the problem is data-shaped: contention, uniqueness, a lifecycle, or an invariant that carries the design.',
+    what: 'The bounded contexts, the rules that can never be broken, the lifecycle of the main entities and the vocabulary.',
+    ask: "let's model the domain",
+  },
+  '35-data-model.md': {
+    title: 'Data Model',
+    when: 'This stage is optional. It comes in with the Domain stage, when the row grain, the keys or the retention of the data decide whether the design holds.',
+    what: 'What each row represents, the entities, the keys and indexes, what the database guarantees, and how long each piece of data lives.',
+    ask: "let's detail the data model",
+  },
+};
+function renderOptionalStage(name, files) {
+  const o = OPTIONAL_STAGES[name];
+  const reason = dismissedReason(name, files);
+  const status = reason
+    ? `<p><strong>Dismissed in this design.</strong> ${esc(reason)}</p>`
+    : '<p><strong>Not decided yet.</strong> The call is made when the requirements close.</p>';
+  return `<div class="md"><h1>${o.title}</h1><div class="hint">${status}
+    <p>${o.when}</p>
+    <p><strong>What it would hold:</strong> ${o.what}</p>
+    <p><strong>To do it anyway:</strong> ${STATIC ? 'ask for this stage in the design conversation.' : `tell Claude "${o.ask}".`}</p></div></div>`;
+}
+
+const DISMISS_KEYWORDS = { '25-domain.md': /dom[íi]nio|domain/i, '35-data-model.md': /modelo\s+de\s+dados|data\s+model/i };
 function dismissedReason(stageName, files) {
   const kw = DISMISS_KEYWORDS[stageName];
   if (!kw) return null;
@@ -756,7 +834,7 @@ function renderNav() {
     const allGreen = STATIC && p.baseline && p.stages.every((st) => !st.exists || (st.status === 'ok' && !st.stub));
     document.body.classList.toggle('all-green', allGreen);
     // Diagrama sempre tem aba (com estado vazio); Scorecard só liga com dados reais
-    const alwaysOpen = new Set(['__diagram__']);
+    const alwaysOpen = new Set(['__diagram__', ...Object.keys(OPTIONAL_STAGES)]);
     const nodes = p.stages.map((st) => {
       const [label, tabId] = STAGE_META[st.name] ?? [st.name, null];
       const enabled = tabId && (st.exists || alwaysOpen.has(tabId));
@@ -800,7 +878,12 @@ function renderNav() {
   if (!clickable.has(state.activeTab)) {
     // fallback: primeira etapa clicável na ordem do pipeline (Problema, numa sessão nova) — nunca o scorecard vazio
     const firstStage = s && p ? p.stages.map((st) => (STAGE_META[st.name] ?? [])[1]).find((t) => t && clickable.has(t)) : null;
-    state.activeTab = s ? firstStage ?? '__overview__' : STATIC ? null : GLOBAL_TABS[0].id;
+    state.activeTab = s ? firstStage ?? '__overview__' : '__start__';
+  }
+
+  if (!s) {
+    clickable.add('__start__');
+    track = `<button class="stage${state.activeTab === '__start__' ? ' active' : ''}" data-tab="__start__">Getting started</button>`;
   }
 
   el.innerHTML = `<div class="pipeline-track">${track}</div><div class="global-tabs">${globals}</div>`;
@@ -862,16 +945,6 @@ function renderHeader() {
     ub.onclick = () => {
       if (confirm('Unshare? The public page goes offline.')) shareCall('unshare');
     };
-  const fb = $('#follow-btn');
-  // public page: no "follow" control — that's a studio tracking tool
-  if (STATIC) fb.style.display = 'none';
-  fb.textContent = state.follow ? '🔄 following' : '📌 pinned';
-  fb.className = state.follow ? 'on' : '';
-  fb.onclick = () => {
-    state.follow = !state.follow;
-    if (state.follow) load();
-    else renderHeader();
-  };
 }
 
 let loadSeq = 0;
@@ -891,12 +964,21 @@ async function load(keepSession = true) {
   state.patterns = data.patterns;
   state.guardrails = data.guardrails;
   const fromHash = decodeURIComponent(location.hash.slice(1));
-  if (state.follow) {
-    // seguir a conversa: sessão modificada mais recentemente
-    state.current = state.sessions[0]?.slug ?? null;
-  } else if (!keepSession || !state.current || !state.sessions.some((s) => s.slug === state.current)) {
-    state.current = state.sessions.some((s) => s.slug === fromHash) ? fromHash : state.sessions[0]?.slug ?? null;
+  const exists = (slug) => state.sessions.some((s) => s.slug === slug);
+  const first = !state.loadedOnce;
+  const idle = Date.now() - lastInteraction > HOLD_MS;
+  const saved = first ? readLastTab() : null;
+  const top = state.sessions[0] ? `${state.sessions[0].slug}@${state.sessions[0].mtime ?? ''}` : null;
+  const topSlug = state.sessions[0]?.slug ?? null;
+  if (first) {
+    // first load: the session in the address, else the last one the person was on, else the most recent
+    state.current = exists(fromHash) ? fromHash : saved && exists(saved.slug) ? saved.slug : topSlug;
+  } else if (idle && top !== seen.top && topSlug) {
+    state.current = topSlug; // the conversation touched another session and nobody is using the screen
+  } else if (!keepSession || !state.current || !exists(state.current)) {
+    state.current = exists(fromHash) ? fromHash : topSlug;
   }
+  seen.top = top;
   state.session = null;
   if (state.current) {
     if (STATIC) {
@@ -907,17 +989,27 @@ async function load(keepSession = true) {
       if (r.ok) state.session = await r.json();
     }
   }
-  if (state.follow && state.session) {
-    if (STATIC && !state.loadedOnce) {
-      // pública: a PRIMEIRA carga sempre abre no Problema — leitura começa do início.
-      // O acompanhamento ao vivo (pular para a etapa ativa) vale só para atualizações seguintes.
-      if (state.session.files.some((f) => f.name === '00-problem.md')) state.activeTab = '00-problem.md';
-    } else {
-      // ...e a etapa que a conversa acabou de tocar
-      const tab = FILE_TO_TAB(state.session.lastChanged);
-      if (tab) state.activeTab = tab;
+  if (state.session) {
+    const s = state.session;
+    const stamp = `${s.lastChanged}@${s.lastChangedAt ?? ''}`;
+    const changed = seen.stamp[state.current] !== undefined && seen.stamp[state.current] !== stamp;
+    const touched = FILE_TO_TAB(s.lastChanged);
+    const valid = (t) => t && (t.startsWith('__') || OPTIONAL_STAGES[t] || s.files.some((f) => f.name === t));
+    if (STATIC && first) {
+      // public page: the FIRST load always opens on the Problem — reading starts from the beginning.
+      // Jumping to the stage just changed only applies to the updates that follow.
+      if (s.files.some((f) => f.name === '00-problem.md')) state.activeTab = '00-problem.md';
+    } else if (first && saved?.slug === state.current && valid(saved.tab)) {
+      state.activeTab = saved.tab; // back to where the person was
+    } else if ((first || !state.activeTab || (changed && idle)) && touched) {
+      state.activeTab = touched; // the stage the conversation just changed
     }
+    seen.stamp[state.current] = stamp;
     state.loadedOnce = true;
+    saveLastTab();
+  } else {
+    // session unavailable (server restarting): the next load goes back to the remembered tab
+    state.loadedOnce = false;
   }
   renderHeader();
   renderNav();
@@ -925,7 +1017,6 @@ async function load(keepSession = true) {
 }
 
 $('#session-select').addEventListener('change', (e) => {
-  state.follow = false; // escolha manual de sessão pausa o seguir
   state.current = e.target.value;
   location.hash = state.current;
   state.activeTab = null;
@@ -936,6 +1027,11 @@ $('#session-select').addEventListener('change', (e) => {
 // estático: polling — se uma versão nova foi publicada, recarrega a página inteira.
 function connect() {
   if (STATIC) {
+    // a snapshot (share.mjs --file) is a photo: nothing to poll, so no live indicator either
+    if (window.__SNAPSHOT__) {
+      $('#live-dot').style.display = 'none';
+      return;
+    }
     // HEAD + ETag a cada 5s (só cabeçalhos). Versão nova → atualização SUAVE:
     // baixa o html, extrai os dados embutidos e re-renderiza no lugar (sem reload,
     // preserva scroll/aba de quem está assistindo). Reload completo só se o
@@ -962,7 +1058,7 @@ function connect() {
         if (dataLine) {
           window.__DATA__ = JSON.parse(dataLine);
           window.__BUILD_AT__ = txt.match(/__BUILD_AT__ = "([^"]+)"/)?.[1] ?? window.__BUILD_AT__;
-          await load(); // re-render no lugar — modo seguir pula para a etapa recém-tocada
+          await load(); // re-render in place — jumps to the stage just changed only when the reader is idle
         }
         syncing = false;
       } catch {
@@ -984,3 +1080,241 @@ function connect() {
 
 load();
 connect();
+
+// --- "Ready prompts" drawer: fixed text per tab, to pick the conversation back up from there ---
+// <between angle brackets> is what the person swaps before sending. Local panel only: on the
+// shared page the reader is not the one driving the conversation.
+const PROMPTS = {
+  '00-problem.md': [
+    "let's work on a system design for <problem>",
+    "let's design from the existing code in <folder>",
+    'the problem changed: <what changed>. Adjust the design',
+    'what was left out of scope, and why?',
+  ],
+  '10-requirements.md': [
+    'change requirement <which> to <new value> and update what depends on it',
+    'which requirement shapes the solution the most, and why?',
+    'is any requirement missing for <scenario>?',
+  ],
+  '20-estimates.md': [
+    'the real volume is <number> per day: redo the math',
+    'show the math for <number> step by step',
+    'which numbers here are assumptions that need confirming?',
+  ],
+  '25-domain.md': ["let's model the domain", 'what are the states of <entity>, and who moves each one?'],
+  '30-design.md': [
+    'what happens at step <N> if <component> is down?',
+    'go deeper on the risk <which>',
+    'is there a simpler way to do this?',
+  ],
+  '35-data-model.md': ["let's detail the data model", 'what does the system store, and for how long?'],
+  '40-tradeoffs.md': [
+    'why <choice>, and not <alternative>?',
+    'I want to swap decision <N> for <alternative>: what changes in the design?',
+    'which deferred decision is the riskiest?',
+  ],
+  '50-operations.md': ['how do I roll this back in minutes?', 'who is on call for this, and what pages them?'],
+  __diagram__: [
+    'explain the diagram in 1 minute',
+    'if I remove the component <which>, what breaks?',
+    'check that the diagram matches the design',
+  ],
+  __overview__: [
+    'what is the most expensive item, and how do I reduce it?',
+    "what's missing to close this design?",
+    'compare this design with <other session>',
+    'share this design',
+  ],
+  '90-faq.md': ['ask me the 5 hardest questions about this design', 'be the mesa: I want to rehearse the defense'],
+  '45-review.md': ['review this design', 'fix the failure <which>', 'I accept the risk <which>: record it'],
+  '70-poc.md': [
+    'take this design to the repository at <path>',
+    'generate the kickoff prompt to build the POC with several agents',
+    'be our design pair while we build: check the pending questions',
+    "check what's built against the design: what is a defect and what is polish?",
+    "we're behind: what do we cut without losing what the POC proves?",
+  ],
+  __guardrails__: ['review this design', 'explain item <N> of the checklist with an example from this design'],
+  __patterns__: ['this design departs from the pattern <which>: record why in trade-offs', 'record the decision <which> as a pattern'],
+  __learnings__: ['record this mistake as a learning: <what happened>'],
+};
+const PROMPTS_OPEN_KEY = 'sd-prompts-open';
+function renderPrompts() {
+  const el = $('#prompts');
+  if (!el || STATIC) return;
+  let open = false;
+  try {
+    open = localStorage.getItem(PROMPTS_OPEN_KEY) === '1';
+  } catch {}
+  const toggle = () => {
+    try {
+      localStorage.setItem(PROMPTS_OPEN_KEY, open ? '0' : '1');
+    } catch {}
+    renderPrompts();
+  };
+  el.hidden = false;
+  el.classList.toggle('collapsed', !open);
+  el.style.top = `${$('#content').getBoundingClientRect().top}px`; // right below the stage bar
+  if (!open) {
+    // collapsed: a tab on the right edge that opens the drawer
+    el.innerHTML = '<button class="prompts-toggle" title="Show the ready prompts">‹<span>💬 Ready prompts</span></button>';
+    el.querySelector('.prompts-toggle').onclick = toggle;
+    return;
+  }
+  const title = state.session?.meta?.title;
+  const tabLabel =
+    Object.values(STAGE_META).find(([, id]) => id === state.activeTab)?.[0] ??
+    GLOBAL_TABS.find((t) => t.id === state.activeTab)?.label.replace(/^\S+\s/, '') ??
+    '';
+  const item = (p) =>
+    `<li><span>${esc(p).replace(/&lt;(.+?)&gt;/g, '<em>&lt;$1&gt;</em>')}</span><button data-p="${esc(p)}">copy</button></li>`;
+  const general = title
+    ? [`let's continue the design "${title}"`, 'where did we leave off?']
+    : ["let's work on a system design for <problem>"];
+  const here = PROMPTS[state.activeTab] ?? [];
+  el.innerHTML = `<h2>Ready prompts<button class="prompts-toggle" title="Collapse">collapse ›</button></h2>
+    <p class="prompts-hint">Copy, swap what is <em>&lt;between angle brackets&gt;</em> and paste it in the terminal.</p>
+    ${here.length ? `<h3>About ${esc(tabLabel)}</h3><ul>${here.map(item).join('')}</ul>` : ''}
+    <h3>To pick it back up</h3><ul>${general.map(item).join('')}</ul>`;
+  el.querySelector('.prompts-toggle').onclick = toggle;
+  wireCopy(el);
+}
+// "copy" buttons: the text travels in data-p
+function wireCopy(root) {
+  for (const b of root.querySelectorAll('button[data-p]'))
+    b.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(b.dataset.p);
+        b.textContent = 'copied';
+      } catch {
+        b.textContent = 'error';
+      }
+      setTimeout(() => (b.textContent = 'copy'), 1200);
+    };
+}
+
+// --- diagram: color by type, step-by-step story and presentation mode ---
+// The type of each box comes from the emoji it already carries; nothing changes in the diagram source.
+const NODE_TYPES = [
+  ['👤', 'Actor', '#e2e8f0'],
+  ['🌐', 'Edge', '#38bdf8'],
+  ['🧭', 'Routing', '#22d3ee'],
+  ['⚙', 'Service', '#34d399'],
+  ['🗄', 'Data', '#a78bfa'],
+  ['⚡', 'Cache', '#fbbf24'],
+  ['📨', 'Queue', '#fb923c'],
+  ['⏱', 'Scheduler', '#f472b6'],
+  ['📊', 'Analytics', '#facc15'],
+  ['🛡', 'Protection', '#f87171'],
+  ['🔌', 'External system', '#64748b'],
+];
+function colorNodesByType(svg, legendEl) {
+  const used = new Map();
+  svg.querySelectorAll('.node').forEach((node) => {
+    const t = NODE_TYPES.find(([e]) => node.textContent.includes(e));
+    if (!t) return;
+    used.set(t[0], t);
+    const shape = node.querySelector('rect, polygon, circle, ellipse, path');
+    if (!shape) return;
+    shape.style.stroke = t[2];
+    shape.style.strokeWidth = '1.6px';
+    shape.style.fill = `${t[2]}1f`; // same color, almost transparent
+  });
+  if (legendEl)
+    legendEl.innerHTML = NODE_TYPES.filter(([e]) => used.has(e))
+      .map(([, label, color]) => `<span><i style="border-color:${color};background:${color}1f"></i>${label}</span>`)
+      .join('');
+}
+
+let storyStep = 0; // 0 = outside the story; survives the redraw when the session changes in the conversation
+let storyNav = null;
+function storySteps(s) {
+  const edges = edgeList(s.diagram).filter((e) => e.n !== null);
+  const design = s.files.find((f) => f.name === '30-design.md')?.content ?? '';
+  const section = design.match(/^##\s+.*(?:hist[óo]ria de uma request|story of a request).*$([\s\S]*?)(?=^##\s|\s*$(?![\s\S]))/im)?.[1] ?? '';
+  const told = {};
+  for (const m of section.matchAll(/^\s*(\d+)\.\s+(.+)$/gm)) told[Number(m[1])] = m[2].trim();
+  return [...new Set(edges.map((e) => e.n))]
+    .sort((a, b) => a - b)
+    .map((n) => {
+      const own = edges.filter((e) => e.n === n);
+      return { n, edges: own, text: told[n] ?? own.map((e) => e.text).join(' · ') };
+    });
+}
+function setupStory(content, svg, s, markers) {
+  const steps = storySteps(s);
+  const ctl = content.querySelector('.story-ctl');
+  const caption = content.querySelector('.story-caption');
+  const wrap = content.querySelector('.diagram-wrap');
+  const btn = (k) => ctl.querySelector(`[data-story="${k}"]`);
+  if (!steps.length) {
+    ctl.hidden = true;
+    storyNav = null;
+    return;
+  }
+  const paths = [...svg.querySelectorAll('path.flowchart-link')];
+  const nodeOf = (id) => svg.querySelector(`.node[id^="flowchart-${id}-"]`);
+  const hitsOf = (step) => {
+    const els = [];
+    for (const e of step.edges) {
+      paths.forEach((p, i) => {
+        if (p.classList.contains(`LS-${e.from}`) && p.classList.contains(`LE-${e.to}`)) els.push(p, markers[i]);
+      });
+      els.push(nodeOf(e.from), nodeOf(e.to));
+    }
+    return els.filter(Boolean);
+  };
+  const show = () => {
+    if (storyStep > steps.length) storyStep = steps.length;
+    const on = storyStep > 0;
+    wrap.classList.toggle('story-on', on);
+    svg.querySelectorAll('.story-hit, .story-seen').forEach((el) => el.classList.remove('story-hit', 'story-seen'));
+    btn('start').hidden = on;
+    for (const k of ['prev', 'next', 'stop']) btn(k).hidden = !on;
+    ctl.querySelector('.story-pos').hidden = !on;
+    caption.hidden = !on;
+    if (!on) return;
+    steps.slice(0, storyStep - 1).forEach((st) => hitsOf(st).forEach((el) => el.classList.add('story-seen')));
+    const cur = steps[storyStep - 1];
+    hitsOf(cur).forEach((el) => {
+      el.classList.remove('story-seen');
+      el.classList.add('story-hit');
+    });
+    ctl.querySelector('.story-pos').textContent = `${storyStep} of ${steps.length}`;
+    // the step comes from the request story, which is markdown: render bold/code instead of showing the asterisks
+    caption.innerHTML = `<b>${cur.n}</b><span>${marked.parseInline(cur.text)}</span>`;
+    btn('prev').disabled = storyStep === 1;
+    btn('next').disabled = storyStep === steps.length;
+  };
+  storyNav = (d) => {
+    if (d === 'stop') storyStep = 0;
+    else if (d === 'start') storyStep = 1;
+    else storyStep = Math.min(steps.length, Math.max(1, storyStep + d));
+    show();
+  };
+  btn('start').onclick = () => storyNav('start');
+  btn('prev').onclick = () => storyNav(-1);
+  btn('next').onclick = () => storyNav(1);
+  btn('stop').onclick = () => storyNav('stop');
+  show();
+}
+function togglePresent() {
+  const on = !document.body.classList.contains('present');
+  document.body.classList.toggle('present', on);
+  try {
+    if (on) document.documentElement.requestFullscreen?.();
+    else if (document.fullscreenElement) document.exitFullscreen?.();
+  } catch {}
+}
+document.addEventListener('fullscreenchange', () => {
+  if (!document.fullscreenElement) document.body.classList.remove('present');
+});
+document.addEventListener('keydown', (e) => {
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+  if (state.activeTab !== '__diagram__') return;
+  if (e.key === 'Escape') {
+    if (document.body.classList.contains('present') && !document.fullscreenElement) document.body.classList.remove('present');
+    else if (storyStep) storyNav?.('stop');
+  } else if (storyNav && e.key === 'ArrowRight') storyNav(storyStep ? 1 : 'start');
+  else if (storyNav && storyStep && e.key === 'ArrowLeft') storyNav(-1);
+});
