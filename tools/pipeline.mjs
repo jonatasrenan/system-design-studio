@@ -16,9 +16,11 @@ export const ORDER = [
   '40-tradeoffs.md',
   '50-operations.md',
   'diagram.mmd',
-  'scorecard.json',
   '90-faq.md',
   '45-review.md',
+  // the overview summarises everything, the review's counts included (the review writes
+  // them here): it sits after the review, so recording a review never marks it stale
+  'scorecard.json',
   '70-poc.md',
 ];
 
@@ -50,11 +52,13 @@ export function stripHtmlComments(text) {
 
 // Internal jargon that must not leak into shareable artifacts (see CLAUDE.md).
 // "baseline" alone is a legitimate technical term — only command forms and internal names count.
+// A slash command counts only as a bare word: `/review` inside a URL or path, or as the route of an
+// HTTP verb ("POST /review"), is the design's own API, not the studio's mechanics.
 // Bilingual on purpose: sessions are written in English by default, but the
 // existing ones are in Portuguese — the conversational/process voice has to be
 // caught in both languages, never only in the one the studio happens to default to.
 export const JARGON =
-  /\/(design|review|mesa|harness-eval)\b|\bharness\b|\bchecker\b|--baseline|(check|eval|share|stage|new-session|scorecard|migrate)\.mjs|scorecard\.json|learnings\.md|patterns\.md|SKILL\.md|\b(primeira|segunda|pr[óo]xima|1ª|2ª) passada\b|\bpassada (1|2|leve|preliminar|de refer[êe]ncia)\b|me corrija|nest[ae] revis[ãa]o|revis[ãa]o preliminar|fica(m)? para o polimento|\b(first|second|next) pass\b|\bpass (1|2|light|preliminary|reference)\b|correct me if|in this review|preliminary review|left for (the )?polish/i;
+  /(?<![\w/.:-]|\b(?:GET|POST|PUT|PATCH|DELETE) )\/(design|review|mesa|harness-eval)\b(?![/\w-])|\bharness\b|\bchecker\b|--baseline|(check|eval|share|stage|new-session|scorecard|migrate|handoff|inventory|compare|pair)\.mjs|scorecard\.json|learnings\.md|patterns\.md|SKILL\.md|\b(primeira|segunda|pr[óo]xima|1ª|2ª) passada\b|\bpassada (1|2|leve|preliminar|de refer[êe]ncia)\b|me corrija|nest[ae] revis[ãa]o|revis[ãa]o preliminar|fica(m)? para o polimento|\b(first|second|next) pass\b|\bpass (1|2|light|preliminary|reference)\b|correct me if|in this review|preliminary review|left for (the )?polish/i;
 
 // Lightweight parser for diagram.mmd (flowchart): nodes with label/shape/subgraph, and edges.
 // Covers the shapes used in this repo: id["x"] id[(x)] id[[x]] id((x)) id{x} id(x) id[x].

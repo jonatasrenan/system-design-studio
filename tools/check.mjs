@@ -240,7 +240,7 @@ function extractNumUnitTokens(text) {
   // number + magnitude/duration/percent unit, directly adjacent (optional single space)
   // the magnitude word is applied to the value ("150k" → 150000) so it compares equal
   // to the expanded number on the backing side
-  const reA = new RegExp(`(${NUMRAW})\\s?(k|mil|thousand|M|KB|MB|GB|ms|min|h|%)(?![A-Za-zÀ-ÿ])`, 'g');
+  const reA = new RegExp(`(${NUMRAW})\\s?(k|mil|thousand|M|KB|MB|GB|ms|min|h|%)(?![A-Za-zÀ-ÿ0-9])`, 'g');
   for (const m of text.matchAll(reA))
     out.push({ text: m[0].trim(), value: parseBrNumber(m[1]) * (MAGNITUDE[m[2]] ?? 1) });
   // rate units fused to the noun they describe ("avisos/s", "requisições/dia") — the
@@ -263,6 +263,7 @@ const RULES = [
   { id: 'coverage', output: 'FAIL', requires: 'every non-actor diagram node has a scorecard.components entry (sheet); every non-actor, non-external (🔌) node also has a scorecard.costs.items entry; a sheet with no diagram node is reported as a warning (orphan)' },
   { id: 'queue', output: 'FAIL', requires: 'every queue/topic node (diagram + its sheet) declares a DLQ+reprocessing path, or an explicit accepted loss' },
   { id: 'flow-start', output: 'FAIL', requires: 'the "1·" numbered edge starts at an actor (the clients subgraph)' },
+  { id: 'story-steps', output: 'warning', requires: 'every numbered edge of diagram.mmd carries the number of a step of "The story of a request" in 30-design.md (a step may have no edge; an edge may not use a number the story does not have)' },
   { id: 'direction', output: 'warning', requires: 'no numbered edge whose label starts with an HTTP status code or response/returns (resposta/devolve/retorna) — a response drawn as the initiative' },
   { id: 'emoji', output: 'warning', requires: 'every diagram node label includes one of the taxonomy emoji' },
   { id: 'zoom', output: 'warning', requires: 'node labels ≤ 3 lines and the diagram ≤ 18 nodes (past that, add a system node + a zoom sub-diagram — never merge unrelated components to fit)' },
@@ -337,8 +338,9 @@ function dagProseProblems() {
   if (!m) return ['could not find the DAG prose line in CLAUDE.md to check against tools/pipeline.mjs ORDER'];
   const files = [];
   for (const tok of m[1].split('→').map((s) => s.trim())) {
-    if (tok === 'diagram/scorecard') {
-      files.push('diagram.mmd', 'scorecard.json');
+    // the two stages that are not markdown files are written by their short names in the prose
+    if (tok === 'diagram' || tok === 'scorecard') {
+      files.push(tok === 'diagram' ? 'diagram.mmd' : 'scorecard.json');
       continue;
     }
     files.push(/\.\w+$/.test(tok) ? tok : `${tok}.md`);
@@ -426,6 +428,20 @@ function lintSession(slug) {
       const fromNode = first && nodes.find((n) => n.id === first.from);
       if (first && fromNode && !isActor(fromNode))
         fail('flow-start', `edge 1· starts from "${first.from}" — the flow must start at the user's arrival (clients subgraph)`);
+      // the viewer's "tell the story" mode pairs edge n with step n of the request story:
+      // an edge numbered beyond the story narrates the wrong step (or none)
+      let storyDoc = '';
+      try {
+        storyDoc = fs.readFileSync(path.join(dir, '30-design.md'), 'utf8');
+      } catch {}
+      const story = storyDoc.match(/^##\s+.*(?:hist[óo]ria de uma request|story of a request).*$([\s\S]*?)(?=^##\s|\s*$(?![\s\S]))/im)?.[1];
+      if (story) {
+        const steps = new Set([...story.matchAll(/^\s*(\d+)\.\s+\S/gm)].map((m) => Number(m[1])));
+        const edgeNums = [...new Set(numbered.map((e) => Number(e.label.match(/\d+/)[0])))].sort((a, b) => a - b);
+        const extra = edgeNums.filter((n) => !steps.has(n));
+        if (steps.size && extra.length)
+          warning('story-steps', `diagram.mmd — edges numbered ${extra.join(', ')} have no matching step in the request story (30-design.md has steps ${[...steps].join(', ')}); the edge number is the story step it belongs to`);
+      }
     }
     // direction = who initiates: a numbered edge whose label opens with a response
     // (HTTP status, or response/returns — resposta/devolve/retorna) is drawn backwards
@@ -502,13 +518,15 @@ function lintSession(slug) {
     const deferredSection = extractSection(tradeoffs, VOCAB.deferred) ?? '';
     const DEFERRED_KEYWORDS = [
       { re: /dom[ií]nio|domain/i, file: '25-domain.md' },
-      { re: /modelo(?:\s+de\s+dados)?|modelagem|data\s+model|modelling|modeling/i, file: '35-data-model.md' },
+      { re: /modelo\s+de\s+dados|modelagem\s+de\s+dados|data\s+model/i, file: '35-data-model.md' },
       { re: /\bpoc\b|\bmvp\b/i, file: '70-poc.md' },
       { re: /d[uú]vidas|faq|questions/i, file: '90-faq.md' },
     ];
     for (const rawLine of deferredSection.split('\n')) {
       const line = rawLine.trim();
       if (!/^-\s/.test(line)) continue;
+      // "Domain dismissed: <reason>" records a dismissal, not a postponed stage
+      if (/dispensad|dismissed/i.test(line)) continue;
       for (const kw of DEFERRED_KEYWORDS) {
         if (!kw.re.test(line)) continue;
         let delivered = false;
@@ -588,18 +606,20 @@ function lintSession(slug) {
             );
         // cross-file: state enum values declared on the Model's erDiagram must all exist here
         if (model) {
-          const lifecycleStates = new Set([...sources, ...destinations].map(normVoc));
+          // "in_progress", "in progress" and "in-progress" are the same state
+          const stateKey = (s) => normVoc(s).replace(/[\s_-]/g, '');
+          const lifecycleStates = new Set([...sources, ...destinations].map(stateKey));
           const modelEr = extractMermaid(model) ?? '';
           // enum values come either inline (attribute comment, rendered inside the entity box)
           // or on a `%% <attribute>: a|b|c` line right below the attribute — invisible in
           // the render, which keeps a long enum from stretching the whole table
           const enumDecls = [
-            ...modelEr.matchAll(/\b(?:state|estado)\b[^\n"]*"([^"]+)"/gi),
-            ...modelEr.matchAll(/^\s*%%\s*\w*(?:state|estado)\w*\s*:\s*([^\n]+?)\s*$/gim),
+            ...modelEr.matchAll(/\b\w*(?:state|status|estado)\w*\b[^\n"]*"([^"]+)"/gi),
+            ...modelEr.matchAll(/^\s*%%\s*\w*(?:state|status|estado)\w*\s*:\s*([^\n]+?)\s*$/gim),
           ];
           for (const m of enumDecls)
             for (const v of m[1].split('|').map((x) => x.trim()).filter(Boolean))
-              if (!lifecycleStates.has(normVoc(v)))
+              if (!lifecycleStates.has(stateKey(v)))
                 fail(
                   'domain-lifecycle',
                   `35-data-model.md declares state "${v}" that doesn't exist in 25-domain.md's lifecycle`
@@ -636,7 +656,7 @@ function lintSession(slug) {
       // markdown emphasis/code around the name ("- **Collection** — …") is formatting, not identity
       const stripMd = (s) => s.replace(/[*_`]/g, '').trim();
       const declaredContexts = ctxSection
-        ? [...ctxSection.matchAll(/^-\s*(.+)$/gm)].map((m) => stripMd(m[1].split(/[—:-]/)[0])).filter(Boolean)
+        ? [...ctxSection.matchAll(/^-\s*(.+)$/gm)].map((m) => stripMd(m[1].split(/:|\s[—–-]\s/)[0])).filter(Boolean)
         : [];
       const vocabTable = findTable(domain, VOCAB.termHeader);
       if (!declaredContexts.length || !vocabTable) {

@@ -25,6 +25,10 @@ The commands below are skills in `.claude/skills/`: they become available by run
 | `/design` | Lists existing designs to continue one |
 | `/review` | Adversarial review against the failure classes in `guardrails.md` |
 | `/mesa` | Live skeptical rehearsal of a design's defense — no files touched, no score, just pressure |
+| `/prototype <folder>` | A design session from code that already exists: the design written as the code stands, then questioned |
+| `/compare` | Alternative designs of the same problem side by side — in chat, no file, no score |
+| `/handoff` | Takes a design to the repository that will build it: copies the session, writes the builder's instructions and the kickoff prompt |
+| `/pair` | Design pair while someone else builds: answers questions with numbered decisions, separates defect from polish, never writes code |
 | `/harness-eval` | Evaluates the harness (not the design): deterministic eval + semantic judge |
 
 You can also just talk in natural language ("let's design a URL shortener") — `CLAUDE.md` maps the intent to the right flow.
@@ -58,6 +62,7 @@ cp .env.example .env                     # and fill in:
 #   AWS_PROFILE=...                       (optional: inherits the environment)
 
 node tools/share.mjs <slug>              # publishes; --dry-run just generates the HTML, without touching AWS
+node tools/share.mjs <slug> --file       # no bucket needed: a snapshot in exports/<slug>.html, one file to attach or host anywhere
 node tools/share.mjs <slug> --off        # pauses auto-republishing
 node tools/share.mjs <slug> --delete     # takes it down (sharing again returns the same URL)
 ```

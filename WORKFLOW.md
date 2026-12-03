@@ -100,11 +100,23 @@ Each row: **what you say** (a literal trigger phrase — close is fine, the pilo
     You see: a green "done" badge in the header.
     Get the most: a concluded session is still a plain directory of files — reread it later, diff it against a newer design, or hand a reviewer the shared link.
 
+## Side flows
+
+These aren't steps of the main line — say them whenever they fit.
+
+- **Start from code that already exists.** Say: "let's design from the existing code in <folder>". The pilot inventories the code (read-only), writes the design as the code stands — marking each claim as in the code, assumed or open — and then questions it. From there it is an ordinary session.
+- **Compare alternatives.** Say: "compare these designs". With one session per alternative, the pilot puts them side by side in chat and names the two to four differences that actually separate them. No file, no score.
+- **Hand the design to the repository that builds it.** Say: "take this design to the repository at <path>". The pilot copies the session into `docs/design/` there and writes the builder's instructions from the design's decisions; "generate the kickoff prompt" gives you one prompt per front of the POC's attack order. Nothing is committed for you.
+- **Keep a design pair while building.** Say: "be our design pair". The session that codes leaves questions in the design folder; the pilot answers each with a numbered decision and its reason, checks what was built against the design (defect, polish or decided divergence), and never writes code.
+- **Walk someone through the diagram.** In the Diagram tab, "tell the story" steps through the numbered edges with the matching step of the request story as the caption (← and → keys); "present" shows only the diagram, full screen.
+- **Don't know what to say next?** The "Ready prompts" tab on the right edge of the panel lists what to say on each tab, ready to copy.
+
 ## Signs you're off the rails, and what to do
 
 | Signal | What it means | What to do |
 |---|---|---|
 | Orange tab | The stage still has the untouched template — it's queued, not started | Normal mid-session; if it lingers past the phase it belongs to, ask the pilot to fill it |
+| Grey, dashed tab (Domain / Data Model) | The optional stage wasn't done; if a reason was recorded it reads "dismissed" | Click it — the tab says why and what to say to do it anyway |
 | Red, pulsing tab | An upstream file changed and this one wasn't revisited yet | Run `node tools/check.mjs <slug>` — it lists exactly what's pending, in DAG order |
 | Review tab red but not pulsing | The guardrails have an open FAIL | Ask for the review's verdicts; validate, veto, or accept each FAIL as a risk |
 | A turn won't end / the hook complains | `check.mjs --hook` found propagation still pending | Read its message — it names the files; work through them and `--baseline` |

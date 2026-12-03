@@ -132,16 +132,12 @@ const readRoot = (n) => {
   }
 };
 const learnings = readRoot('learnings.md').replace(/```[\s\S]*?```/g, '');
-let missingStatus = 0;
 // "aberto" is the pre-migration spelling of "open": both are read, so a memory
 // file written before the migration keeps delivering its open items.
 const open_ = [...learnings.matchAll(/^##\s+(.+)$([\s\S]*?)(?=^##\s|\s*$(?![\s\S]))/gm)]
   .filter(([, , body]) => {
     const m = body.match(/\*\*Status\*\*:\s*(\S+)/);
-    if (!m) {
-      missingStatus++;
-      return true; // no Status line at all: safe default is OPEN, never silently dropped
-    }
+    if (!m) return true; // no Status line: open (only `promote` writes one), never silently dropped
     return m[1] === 'open' || m[1] === 'aberto';
   })
   .map(([, title, body]) => {
@@ -153,8 +149,6 @@ const open_ = [...learnings.matchAll(/^##\s+(.+)$([\s\S]*?)(?=^##\s|\s*$(?![\s\S
 console.log(`\n--- ${open_.length} open learnings (active alerts for this session — do not truncate this output) ---`);
 console.log(open_.length ? open_.join('\n') : '(none)');
 console.log(`--- end of ${open_.length} learnings ---`);
-if (missingStatus)
-  console.error(`warning: ${missingStatus} learnings.md item(s) missing a **Status** line (normalize: add "- **Status**: open" or "mastered") — treated as open`);
 // only the entries (`## …`), never the header nor the format block
 const entriesOf = (raw) => [...raw.replace(/```[\s\S]*?```/g, '').matchAll(/^##\s[\s\S]*?(?=^##\s|\s*$(?![\s\S]))/gm)].map(([e]) => e.trim());
 const patterns = entriesOf(readRoot('patterns.md'));
